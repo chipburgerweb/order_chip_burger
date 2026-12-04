@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = path.resolve(__dirname, '.runtime-storage');
 const DATA_FILE_PATH = path.join(DATA_DIR, 'chipburger-store.json');
 const SECRET_FILE_PATH = path.join(DATA_DIR, '.session-secret');
 
