@@ -42,8 +42,10 @@ interface OwnerPortalModalProps {
   onLogout: () => void;
   onClose: () => void;
   onSaveMenu: (nextMenu: MenuItem[]) => Promise<void>;
-  onSaveStoreSettings: (next: StoreSettings) => Promise<void>;
-  onSaveDeliveryConfig: (next: DeliveryConfig) => Promise<void>;
+  onSaveDeliveryAndStore: (
+    nextDelivery: DeliveryConfig,
+    nextSettings: StoreSettings,
+  ) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   onResetDefaults: () => Promise<void>;
 }
@@ -71,8 +73,7 @@ export function OwnerPortalModal({
   onLogout,
   onClose,
   onSaveMenu,
-  onSaveStoreSettings,
-  onSaveDeliveryConfig,
+  onSaveDeliveryAndStore,
   onUpdateOrderStatus,
   onResetDefaults,
 }: OwnerPortalModalProps) {
@@ -263,8 +264,7 @@ export function OwnerPortalModal({
 
   const handleSaveDeliveryAndStore = async (e: FormEvent) => {
     e.preventDefault();
-    await onSaveDeliveryConfig(deliveryDraft);
-    await onSaveStoreSettings(settingsDraft);
+    await onSaveDeliveryAndStore(deliveryDraft, settingsDraft);
     notifySaved('Koordinat dapur, tarif argo, zona kecamatan, & status toko tersimpan.');
   };
 

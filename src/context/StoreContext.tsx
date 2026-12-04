@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -37,6 +38,7 @@ import {
 import {
   STORAGE_KEYS,
   readAdminSessionFlag,
+  readAdminSessionToken,
   safeReadCart,
   safeReadCustomerForm,
   safeReadOrders,
@@ -47,6 +49,7 @@ import {
   sanitizeStoreSettings,
   toSafePositiveInt,
   writeAdminSessionFlag,
+  writeAdminSessionToken,
 } from '../utils/storage';
 import {
   authenticateAdmin,
@@ -106,6 +109,10 @@ interface StoreContextValue {
   saveMenuList: (nextMenu: MenuItem[]) => Promise<void>;
   saveStoreSettings: (next: StoreSettings) => Promise<void>;
   saveDeliveryConfig: (next: DeliveryConfig) => Promise<void>;
+  saveDeliveryAndStore: (
+    nextDelivery: DeliveryConfig,
+    nextSettings: StoreSettings,
+  ) => Promise<void>;
   resetAllDefaults: () => Promise<void>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
 }
@@ -116,6 +123,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<StoreSnapshot>(() =>
     safeReadSnapshot(DEFAULT_SNAPSHOT),
   );
+  // Always keep a ref to the latest snapshot so sequential saves never overwrite each other via stale closures
+  const snapshotRef = useRef<StoreSnapshot>(snapshot);
+  snapshotRef.current = snapshot;
+
   const [cart, setCart] = useState<CartItem[]>(() =>
     safeReadCart(safeReadSnapshot(DEFAULT_SNAPSHOT).menu),
   );
@@ -130,12 +141,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     lastSyncedAt: null,
   });
 
-  // Session persistence via sessionStorage (no refresh logout, zero infinite loops)
+  // Session persistence via sessionStorage (keeps both login flag & server token across refreshes)
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(() => readAdminSessionFlag());
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => readAdminSessionToken());
+  const adminTokenRef = useRef<string | null>(adminToken);
+  adminTokenRef.current = adminToken;
 
   const commitSnapshot = useCallback(
-    async (next: StoreSnapshot, pushRemote: boolean) => {
+    async (
+      updater: (prev: StoreSnapshot) => StoreSnapshot,
+      pushRemote: boolean,
+    ) => {
+      const next = updater(snapshotRef.current);
+      snapshotRef.current = next;
       setSnapshot(next);
       safeWriteLocalStorage(STORAGE_KEYS.snapshot, next);
 
@@ -151,10 +169,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       if (pushRemote) {
-        await pushStoreSnapshot(next, adminToken);
+        await pushStoreSnapshot(next, adminTokenRef.current);
       }
     },
-    [adminToken],
+    [],
   );
 
   // Persist cart, orders, and checkout form safely
@@ -176,12 +194,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (event.key === STORAGE_KEYS.snapshot && event.newValue) {
         try {
           const parsed = JSON.parse(event.newValue) as Record<string, unknown>;
-          setSnapshot((prev) => ({
-            menu: sanitizeMenuList(parsed.menu, prev.menu),
-            storeSettings: sanitizeStoreSettings(parsed.storeSettings, prev.storeSettings),
-            deliveryConfig: sanitizeDeliveryConfig(parsed.deliveryConfig, prev.deliveryConfig),
-            updatedAt: toSafePositiveInt(parsed.updatedAt, Date.now()),
-          }));
+          setSnapshot((prev) => {
+            const next: StoreSnapshot = {
+              menu: sanitizeMenuList(parsed.menu, prev.menu),
+              storeSettings: sanitizeStoreSettings(parsed.storeSettings, prev.storeSettings),
+              deliveryConfig: sanitizeDeliveryConfig(parsed.deliveryConfig, prev.deliveryConfig),
+              updatedAt: toSafePositiveInt(parsed.updatedAt, Date.now()),
+            };
+            snapshotRef.current = next;
+            return next;
+          });
         } catch {
           // Ignore malformed event
         }
@@ -199,6 +221,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         channel.onmessage = (msg: MessageEvent) => {
           const data = msg.data as { type?: string; snapshot?: StoreSnapshot } | undefined;
           if (data?.type === 'snapshot_updated' && data.snapshot) {
+            snapshotRef.current = data.snapshot;
             setSnapshot(data.snapshot);
           }
         };
@@ -236,6 +259,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSyncState((prev) => ({ ...prev, loading: true, error: null }));
     const current = safeReadSnapshot(DEFAULT_SNAPSHOT);
     const result = await fetchCentralizedStore(current);
+    snapshotRef.current = result.snapshot;
     setSnapshot(result.snapshot);
     safeWriteLocalStorage(STORAGE_KEYS.snapshot, result.snapshot);
     setSyncState({
@@ -251,80 +275,74 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refreshStore]);
 
   // Cart mutations (strict stock enforcement, zero NaN, zero negatives)
-  const addToCart = useCallback(
-    (item: MenuItem, requestedQty = 1, note = '') => {
-      if (item.stock <= 0 || !snapshot.storeSettings.isOpen) return;
-      const safeAdd = safePositiveInt(requestedQty, 1);
-      if (safeAdd <= 0) return;
+  const addToCart = useCallback((item: MenuItem, requestedQty = 1, note = '') => {
+    if (item.stock <= 0 || !snapshotRef.current.storeSettings.isOpen) return;
+    const safeAdd = safePositiveInt(requestedQty, 1);
+    if (safeAdd <= 0) return;
 
-      const cleanNote = note.trim() || undefined;
-      setCart((prev) => {
-        const currentTotal = prev
-          .filter((c) => c.menuId === item.id)
-          .reduce((sum, c) => sum + safePositiveInt(c.qty, 0), 0);
-        const remaining = Math.max(0, item.stock - currentTotal);
-        const allowed = Math.min(safeAdd, remaining);
-        if (allowed <= 0) return prev;
+    const cleanNote = note.trim() || undefined;
+    setCart((prev) => {
+      const currentTotal = prev
+        .filter((c) => c.menuId === item.id)
+        .reduce((sum, c) => sum + safePositiveInt(c.qty, 0), 0);
+      const remaining = Math.max(0, item.stock - currentTotal);
+      const allowed = Math.min(safeAdd, remaining);
+      if (allowed <= 0) return prev;
 
-        const idx = prev.findIndex(
-          (c) => c.menuId === item.id && (c.note ?? undefined) === cleanNote,
-        );
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = {
-            ...next[idx],
-            qty: safePositiveInt(next[idx].qty + allowed, next[idx].qty),
-            price: item.price,
-          };
-          return next;
-        }
-        return [
-          ...prev,
-          {
-            menuId: item.id,
-            name: item.name,
-            price: item.price,
-            qty: allowed,
-            note: cleanNote,
-          },
-        ];
-      });
-    },
-    [snapshot.storeSettings.isOpen],
-  );
-
-  const updateCardCartQty = useCallback(
-    (menuId: string, delta: number) => {
-      const target = snapshot.menu.find((m) => m.id === menuId);
-      if (!target) return;
-
-      setCart((prev) => {
-        if (delta > 0) {
-          const currentTotal = prev
-            .filter((c) => c.menuId === menuId)
-            .reduce((sum, c) => sum + safePositiveInt(c.qty, 0), 0);
-          if (currentTotal >= target.stock) return prev;
-        }
-        const plainIdx = prev.findIndex((c) => c.menuId === menuId && !c.note);
-        const idx =
-          plainIdx >= 0 ? plainIdx : prev.map((c) => c.menuId).lastIndexOf(menuId);
-        if (idx < 0) return prev;
-
-        const nextQty = safePositiveInt(prev[idx].qty + delta, 0);
-        if (nextQty <= 0) {
-          return prev.filter((_, i) => i !== idx);
-        }
+      const idx = prev.findIndex(
+        (c) => c.menuId === item.id && (c.note ?? undefined) === cleanNote,
+      );
+      if (idx >= 0) {
         const next = [...prev];
-        next[idx] = { ...next[idx], qty: nextQty };
+        next[idx] = {
+          ...next[idx],
+          qty: safePositiveInt(next[idx].qty + allowed, next[idx].qty),
+          price: item.price,
+        };
         return next;
-      });
-    },
-    [snapshot.menu],
-  );
+      }
+      return [
+        ...prev,
+        {
+          menuId: item.id,
+          name: item.name,
+          price: item.price,
+          qty: allowed,
+          note: cleanNote,
+        },
+      ];
+    });
+  }, []);
+
+  const updateCardCartQty = useCallback((menuId: string, delta: number) => {
+    const target = snapshotRef.current.menu.find((m) => m.id === menuId);
+    if (!target) return;
+
+    setCart((prev) => {
+      if (delta > 0) {
+        const currentTotal = prev
+          .filter((c) => c.menuId === menuId)
+          .reduce((sum, c) => sum + safePositiveInt(c.qty, 0), 0);
+        if (currentTotal >= target.stock) return prev;
+      }
+      const plainIdx = prev.findIndex((c) => c.menuId === menuId && !c.note);
+      const idx =
+        plainIdx >= 0 ? plainIdx : prev.map((c) => c.menuId).lastIndexOf(menuId);
+      if (idx < 0) return prev;
+
+      const nextQty = safePositiveInt(prev[idx].qty + delta, 0);
+      if (nextQty <= 0) {
+        return prev.filter((_, i) => i !== idx);
+      }
+      const next = [...prev];
+      next[idx] = { ...next[idx], qty: nextQty };
+      return next;
+    });
+  }, []);
 
   const updateDrawerCartQty = useCallback(
     (menuId: string, note: string | undefined, delta: number) => {
-      const target = snapshot.menu.find((m) => m.id === menuId);
+      const target = snapshotRef.current.menu.find((m) => m.id === menuId);
       if (!target) return;
 
       setCart((prev) => {
@@ -344,7 +362,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           .filter((item) => item.qty > 0);
       });
     },
-    [snapshot.menu],
+    [],
   );
 
   const removeCartItem = useCallback((menuId: string, note: string | undefined) => {
@@ -357,30 +375,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const clearCart = useCallback(() => setCart([]), []);
 
-  const reorderFromHistory = useCallback(
-    (order: OrderRecord): boolean => {
-      const restored: CartItem[] = [];
-      for (const orderItem of order.items) {
-        const ref = snapshot.menu.find((m) => m.id === orderItem.menuId);
-        if (ref && ref.stock > 0) {
-          const clamped = Math.min(safePositiveInt(orderItem.qty, 1), ref.stock);
-          if (clamped > 0) {
-            restored.push({
-              menuId: ref.id,
-              name: ref.name,
-              price: ref.price,
-              qty: clamped,
-              note: orderItem.note,
-            });
-          }
+  const reorderFromHistory = useCallback((order: OrderRecord): boolean => {
+    const restored: CartItem[] = [];
+    for (const orderItem of order.items) {
+      const ref = snapshotRef.current.menu.find((m) => m.id === orderItem.menuId);
+      if (ref && ref.stock > 0) {
+        const clamped = Math.min(safePositiveInt(orderItem.qty, 1), ref.stock);
+        if (clamped > 0) {
+          restored.push({
+            menuId: ref.id,
+            name: ref.name,
+            price: ref.price,
+            qty: clamped,
+            note: orderItem.note,
+          });
         }
       }
-      if (restored.length === 0) return false;
-      setCart(restored);
-      return true;
-    },
-    [snapshot.menu],
-  );
+    }
+    if (restored.length === 0) return false;
+    setCart(restored);
+    return true;
+  }, []);
 
   const generateNextQueueNo = (): string => {
     const todayKey = new Date().toISOString().slice(0, 10);
@@ -405,7 +420,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     order?: OrderRecord;
     error?: string;
   } => {
-    if (!snapshot.storeSettings.isOpen) {
+    const currentSnap = snapshotRef.current;
+    if (!currentSnap.storeSettings.isOpen) {
       return { ok: false, error: 'Toko sedang tutup sementara.' };
     }
     if (cart.length === 0) {
@@ -419,7 +435,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     for (const [menuId, totalQty] of Object.entries(requestedTotals)) {
-      const stockItem = snapshot.menu.find((m) => m.id === menuId);
+      const stockItem = currentSnap.menu.find((m) => m.id === menuId);
       if (!stockItem || stockItem.stock <= 0) {
         return {
           ok: false,
@@ -439,7 +455,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       cart,
       deliveryMethod,
       location,
-      snapshot.deliveryConfig,
+      currentSnap.deliveryConfig,
     );
 
     if (deliveryMethod === 'delivery' && minOrder > 0 && subtotal < minOrder) {
@@ -450,7 +466,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    const selectedZone = findDeliveryZone(snapshot.deliveryConfig.zones, location.zoneId);
+    const selectedZone = findDeliveryZone(currentSnap.deliveryConfig.zones, location.zoneId);
     const navLat =
       location.destLat !== null ? location.destLat : selectedZone.centerLat;
     const navLng =
@@ -528,30 +544,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       waUrl,
     };
 
-    const nextMenu = snapshot.menu.map((item) => {
-      const used = requestedTotals[item.id] ?? 0;
-      return used > 0 ? { ...item, stock: Math.max(0, item.stock - used) } : item;
-    });
+    void commitSnapshot(
+      (prev) => ({
+        ...prev,
+        menu: prev.menu.map((item) => {
+          const used = requestedTotals[item.id] ?? 0;
+          return used > 0 ? { ...item, stock: Math.max(0, item.stock - used) } : item;
+        }),
+        updatedAt: Date.now(),
+      }),
+      false,
+    );
 
-    const nextSnapshot: StoreSnapshot = {
-      ...snapshot,
-      menu: nextMenu,
-      updatedAt: Date.now(),
-    };
-
-    void commitSnapshot(nextSnapshot, false);
     setOrders((prev) => [newOrder, ...prev]);
     setCart([]);
     void pushOrderToServer(newOrder);
 
     return { ok: true, order: newOrder };
-  }, [cart, checkoutForm, commitSnapshot, snapshot]);
+  }, [cart, checkoutForm, commitSnapshot]);
 
   // Admin auth & CRUD mutations
   const loginAdmin = useCallback(async (password: string) => {
     const res = await authenticateAdmin(password);
     if (res.ok) {
       setAdminToken(res.token);
+      adminTokenRef.current = res.token;
+      writeAdminSessionToken(res.token);
       setAdminUnlocked(true);
       writeAdminSessionFlag(true);
       return { ok: true };
@@ -561,6 +579,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const logoutAdmin = useCallback(() => {
     setAdminToken(null);
+    adminTokenRef.current = null;
+    writeAdminSessionToken(null);
     setAdminUnlocked(false);
     writeAdminSessionFlag(false);
   }, []);
@@ -572,54 +592,66 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         code: String(idx + 1).padStart(2, '0'),
       }));
       await commitSnapshot(
-        { ...snapshot, menu: reindexed, updatedAt: Date.now() },
+        (prev) => ({ ...prev, menu: reindexed, updatedAt: Date.now() }),
         true,
       );
     },
-    [commitSnapshot, snapshot],
+    [commitSnapshot],
   );
 
   const saveStoreSettings = useCallback(
     async (next: StoreSettings) => {
       await commitSnapshot(
-        { ...snapshot, storeSettings: next, updatedAt: Date.now() },
+        (prev) => ({ ...prev, storeSettings: next, updatedAt: Date.now() }),
         true,
       );
     },
-    [commitSnapshot, snapshot],
+    [commitSnapshot],
   );
 
   const saveDeliveryConfig = useCallback(
     async (next: DeliveryConfig) => {
       await commitSnapshot(
-        { ...snapshot, deliveryConfig: next, updatedAt: Date.now() },
+        (prev) => ({ ...prev, deliveryConfig: next, updatedAt: Date.now() }),
         true,
       );
     },
-    [commitSnapshot, snapshot],
+    [commitSnapshot],
+  );
+
+  const saveDeliveryAndStore = useCallback(
+    async (nextDelivery: DeliveryConfig, nextSettings: StoreSettings) => {
+      await commitSnapshot(
+        (prev) => ({
+          ...prev,
+          deliveryConfig: nextDelivery,
+          storeSettings: nextSettings,
+          updatedAt: Date.now(),
+        }),
+        true,
+      );
+    },
+    [commitSnapshot],
   );
 
   const resetAllDefaults = useCallback(async () => {
     await commitSnapshot(
-      {
+      () => ({
         menu: INITIAL_MENU,
         storeSettings: DEFAULT_STORE_SETTINGS,
         deliveryConfig: DEFAULT_DELIVERY_CONFIG,
         updatedAt: Date.now(),
-      },
+      }),
       true,
     );
   }, [commitSnapshot]);
 
-  const updateOrderStatus = useCallback(
-    async (orderId: string, status: OrderStatus) => {
-      setOrders((prev) =>
-        prev.map((order) => (order.id === orderId ? { ...order, status } : order)),
-      );
-      await pushOrderStatusToServer(orderId, status, adminToken);
-    },
-    [adminToken],
-  );
+  const updateOrderStatus = useCallback(async (orderId: string, status: OrderStatus) => {
+    setOrders((prev) =>
+      prev.map((order) => (order.id === orderId ? { ...order, status } : order)),
+    );
+    await pushOrderStatusToServer(orderId, status, adminTokenRef.current);
+  }, []);
 
   const value = useMemo<StoreContextValue>(
     () => ({
@@ -645,6 +677,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveMenuList,
       saveStoreSettings,
       saveDeliveryConfig,
+      saveDeliveryAndStore,
       resetAllDefaults,
       updateOrderStatus,
     }),
@@ -668,6 +701,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       saveMenuList,
       saveStoreSettings,
       saveDeliveryConfig,
+      saveDeliveryAndStore,
       resetAllDefaults,
       updateOrderStatus,
     ],

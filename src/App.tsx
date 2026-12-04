@@ -64,8 +64,7 @@ export default function App() {
     loginAdmin,
     logoutAdmin,
     saveMenuList,
-    saveStoreSettings,
-    saveDeliveryConfig,
+    saveDeliveryAndStore,
     resetAllDefaults,
     updateOrderStatus,
   } = useStore();
@@ -173,8 +172,7 @@ export default function App() {
         onLogout={logoutAdmin}
         onClose={closeAdminRoute}
         onSaveMenu={saveMenuList}
-        onSaveStoreSettings={saveStoreSettings}
-        onSaveDeliveryConfig={saveDeliveryConfig}
+        onSaveDeliveryAndStore={saveDeliveryAndStore}
         onUpdateOrderStatus={updateOrderStatus}
         onResetDefaults={resetAllDefaults}
       />

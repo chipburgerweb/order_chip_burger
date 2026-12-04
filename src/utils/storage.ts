@@ -340,3 +340,25 @@ export function writeAdminSessionFlag(active: boolean): void {
     // Ignore
   }
 }
+
+const ADMIN_TOKEN_KEY = 'chipburger_admin_token_v4';
+
+export function readAdminSessionToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function writeAdminSessionToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}

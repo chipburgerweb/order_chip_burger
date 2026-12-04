@@ -290,10 +290,43 @@ const DEFAULT_DB: ServerDatabase = {
     zones: DEFAULT_ZONES,
   },
   orders: [],
-  updatedAt: Date.now(),
+  updatedAt: 0,
 };
 
-const dbState: ServerDatabase = structuredClone(DEFAULT_DB);
+const DATA_FILE_PATH = path.resolve(__dirname, 'data', 'chipburger-store.json');
+
+function loadInitialDb(): ServerDatabase {
+  const base = structuredClone(DEFAULT_DB);
+  try {
+    if (fs.existsSync(DATA_FILE_PATH)) {
+      const raw = fs.readFileSync(DATA_FILE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<ServerDatabase>;
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.menu) && parsed.menu.length > 0) base.menu = parsed.menu;
+        if (parsed.storeSettings) base.storeSettings = parsed.storeSettings;
+        if (parsed.deliveryConfig) base.deliveryConfig = parsed.deliveryConfig;
+        if (Array.isArray(parsed.orders)) base.orders = parsed.orders;
+        if (typeof parsed.updatedAt === 'number' && parsed.updatedAt > 0) {
+          base.updatedAt = parsed.updatedAt;
+        }
+      }
+    }
+  } catch {
+    // Ignore read errors and fall back to defaults
+  }
+  return base;
+}
+
+function persistDbToDisk(state: ServerDatabase): void {
+  try {
+    fs.mkdirSync(path.dirname(DATA_FILE_PATH), { recursive: true });
+    fs.writeFileSync(DATA_FILE_PATH, JSON.stringify(state, null, 2), 'utf8');
+  } catch {
+    // Ignore write errors on read-only filesystems
+  }
+}
+
+const dbState: ServerDatabase = loadInitialDb();
 
 function verifyAdminPassword(candidate: string): boolean {
   const trimmed = candidate.trim();
@@ -515,6 +548,7 @@ async function startServer() {
     }
 
     dbState.updatedAt = Date.now();
+    persistDbToDisk(dbState);
     res.json({
       ok: true,
       menu: dbState.menu,
@@ -605,6 +639,7 @@ async function startServer() {
 
     dbState.orders = [sanitizedOrder, ...dbState.orders].slice(0, 200);
     dbState.updatedAt = Date.now();
+    persistDbToDisk(dbState);
     res.status(201).json({ ok: true, order: sanitizedOrder, updatedAt: dbState.updatedAt });
   });
 
@@ -630,6 +665,7 @@ async function startServer() {
     }
     const orderId = req.params.id;
     dbState.orders = dbState.orders.map((o) => (o.id === orderId ? { ...o, status } : o));
+    persistDbToDisk(dbState);
     res.json({ ok: true });
   });
 

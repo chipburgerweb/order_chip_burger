@@ -75,8 +75,11 @@ export async function fetchCentralizedStore(
         if (contentType.includes('application/json')) {
           const data = (await res.json()) as Record<string, unknown>;
           const serverUpdatedAt = toSafePositiveInt(data.updatedAt, 0);
-          // Only overwrite local snapshot if server has newer or initialized data
-          if (serverUpdatedAt >= activeSnapshot.updatedAt || activeSnapshot.updatedAt === 0) {
+          // Only overwrite local snapshot if server has saved data newer than local, or local is still unmodified default (updatedAt === 0)
+          if (
+            (serverUpdatedAt > 0 && serverUpdatedAt > activeSnapshot.updatedAt) ||
+            (activeSnapshot.updatedAt === 0 && serverUpdatedAt > 0)
+          ) {
             activeSnapshot = {
               menu: sanitizeMenuList(data.menu, activeSnapshot.menu),
               storeSettings: sanitizeStoreSettings(
@@ -87,7 +90,7 @@ export async function fetchCentralizedStore(
                 data.deliveryConfig,
                 activeSnapshot.deliveryConfig,
               ),
-              updatedAt: serverUpdatedAt || Date.now(),
+              updatedAt: serverUpdatedAt,
             };
           }
           source = 'server';
