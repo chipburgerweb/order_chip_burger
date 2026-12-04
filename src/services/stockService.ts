@@ -292,3 +292,24 @@ export async function pushOrderStatusToServer(
     // Non-blocking
   }
 }
+
+export async function fetchAdminOrders(
+  adminToken: string | null,
+): Promise<OrderRecord[] | null> {
+  if (!adminToken) return null;
+  try {
+    const res = await fetch(`/api/admin/orders?t=${Date.now()}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      cache: 'no-store',
+    });
+    const ct = res.headers.get('content-type') ?? '';
+    if (!res.ok || !ct.includes('application/json')) return null;
+    const data = (await res.json()) as { ok?: boolean; orders?: OrderRecord[] };
+    if (data.ok && Array.isArray(data.orders)) {
+      return data.orders;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

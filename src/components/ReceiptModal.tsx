@@ -96,9 +96,7 @@ export function ReceiptModal({ order, onClose }: ReceiptModalProps) {
               <span className="font-bold text-[#7A1C1C] text-right">
                 {order.method === 'pickup'
                   ? 'Ambil Sendiri (Pick Up)'
-                  : order.pricingMode === 'zone_flat'
-                    ? order.zoneLabel
-                    : `Argo Peta/GPS (${order.distanceKm.toFixed(1)} km)`}
+                  : `Self-Delivery (${order.distanceKm.toFixed(1)} km)`}
               </span>
             </div>
             <div className="flex justify-between gap-2">
@@ -109,6 +107,11 @@ export function ReceiptModal({ order, onClose }: ReceiptModalProps) {
               <div className="pt-1.5 border-t border-[#581414]/10">
                 <p className="text-[#581414]/65">Alamat Pengantaran:</p>
                 <p className="font-semibold text-[#581414] mt-0.5">{order.address}</p>
+                {order.addressDetail && (
+                  <p className="text-[11px] text-[#7A1C1C] font-semibold mt-0.5">
+                    Detail / Patokan: {order.addressDetail}
+                  </p>
+                )}
                 {(order.routeLink || order.mapsLink) && (
                   <div className="mt-2 flex flex-wrap gap-2">
                     {order.routeLink && (
@@ -177,9 +180,7 @@ export function ReceiptModal({ order, onClose }: ReceiptModalProps) {
               <span>
                 {order.method === 'pickup'
                   ? 'Ongkir (Pick Up)'
-                  : order.pricingMode === 'zone_flat'
-                    ? `Ongkir (${order.zoneLabel})`
-                    : `Ongkir Argo (${order.distanceKm.toFixed(1)} km)`}
+                  : `Ongkir Argo (${order.distanceKm.toFixed(1)} km)`}
               </span>
               <span className="font-semibold tabular-nums text-[#7A1C1C]">
                 {order.shippingFee === 0 ? 'GRATIS (Rp 0)' : formatIDR(order.shippingFee)}

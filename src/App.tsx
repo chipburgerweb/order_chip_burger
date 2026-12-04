@@ -294,8 +294,7 @@ export default function App() {
               <span className="inline-flex items-center gap-1.5">
                 <Truck className="w-3.5 h-3.5 text-[#D49A2A]" />
                 <span>
-                  Gratis Ongkir Zona Jaya Baru · Argo Peta/GPS mulai{' '}
-                  {formatIDR(deliveryConfig.baseFare)}
+                  Pengantaran Argo Otomatis mulai {formatIDR(deliveryConfig.baseFare)}
                 </span>
               </span>
               <span className="inline-flex items-center gap-1.5">
@@ -424,12 +423,12 @@ export default function App() {
           )}
         </section>
 
-        {/* Cara Pesan & Zona Ongkir */}
+        {/* Cara Pesan */}
         <section id="cara-pesan" className="max-w-5xl mx-auto px-4 sm:px-6 py-8">
           <div className="bg-[#FFFFFF] rounded-2xl border border-[#581414]/12 p-6 sm:p-8 space-y-6">
             <div className="flex flex-wrap items-baseline justify-between gap-2 pb-4 border-b border-[#581414]/10">
               <h2 className="font-display text-2xl font-bold text-[#581414]">
-                Cara Pemesanan &amp; Tarif Pengantaran
+                Cara Pemesanan
               </h2>
               <span className="text-xs font-semibold text-[#7A1C1C]">
                 Self-Delivery Banda Aceh &amp; Pick Up
@@ -450,11 +449,12 @@ export default function App() {
               <div className="space-y-1.5">
                 <span className="font-mono text-xs font-bold text-[#D49A2A]">02</span>
                 <h3 className="text-sm font-extrabold text-[#581414]">
-                  Geser Pin Peta / GPS atau Pilih Zona
+                  Tulis Alamat / Gunakan GPS
                 </h3>
                 <p className="text-xs leading-relaxed text-[#581414]/75">
-                  Gunakan peta interaktif OpenStreetMap &amp; tombol GPS untuk hitung argo
-                  otomatis, atau pilih cepat 4 Zona Kecamatan Banda Aceh.
+                  Ketik alamat di Banda Aceh atau tekan GPS untuk langsung mendeteksi titik
+                  peta dan menghitung ongkir argo otomatis mulai{' '}
+                  {formatIDR(deliveryConfig.baseFare)}.
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -466,38 +466,6 @@ export default function App() {
                   Struk lengkap berisi rincian menu, ongkir, dan tautan rute Google Maps kurir
                   otomatis siap dikirim ke {WA_DISPLAY_NUMBER}.
                 </p>
-              </div>
-            </div>
-
-            {/* Live Banda Aceh 4-Zone Summary Table */}
-            <div className="pt-4 border-t border-[#581414]/10">
-              <p className="text-xs font-extrabold uppercase tracking-wide text-[#7A1C1C] mb-3">
-                Tarif Cepat Zona Kecamatan Banda Aceh
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {deliveryConfig.zones.map((zone) => (
-                  <div
-                    key={zone.id}
-                    className="rounded-xl bg-[#FAF6F0] border border-[#581414]/10 px-3.5 py-2.5 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-[#581414]">{zone.label}</p>
-                      <p className="text-[11px] text-[#581414]/70 mt-0.5 leading-snug">
-                        {zone.areas}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="block text-xs font-black text-[#D49A2A] tabular-nums">
-                        {zone.fee === 0 ? 'GRATIS' : formatIDR(zone.fee)}
-                      </span>
-                      {zone.minOrder > 0 && (
-                        <span className="block text-[10px] font-semibold text-[#7A1C1C] tabular-nums">
-                          Min. {formatIDR(zone.minOrder)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
               </div>
             </div>
           </div>

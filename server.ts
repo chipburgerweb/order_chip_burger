@@ -13,9 +13,28 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Ephemeral HMAC signing secret (falls back to cryptographically strong random bytes in memory)
-const SESSION_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_FILE_PATH = path.join(DATA_DIR, 'chipburger-store.json');
+const SECRET_FILE_PATH = path.join(DATA_DIR, '.session-secret');
+
+function loadOrCreateSessionSecret(): string {
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    if (fs.existsSync(SECRET_FILE_PATH)) {
+      const existing = fs.readFileSync(SECRET_FILE_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(SECRET_FILE_PATH, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
 
 // Server-side scrypt verification digest for default store admin passcode when ADMIN_PASSWORD env is unset
 const DEFAULT_PASSCODE_SALT = 'cb_admin_v1_banda_aceh';
@@ -79,6 +98,7 @@ interface ServerOrder {
   kecamatan: string;
   timeSlot: string;
   address: string;
+  addressDetail?: string;
   distanceKm: number;
   mapsLink: string | null;
   routeLink: string | null;
@@ -124,7 +144,7 @@ const DEFAULT_ZONES: ServerDeliveryZone[] = [
     label: 'Zona 3 — Kuta Alam, Lueng Bata, Banda Raya',
     areas: 'Kuta Alam, Lueng Bata, Banda Raya',
     fee: 12000,
-    minOrder: 50000,
+    minOrder: 0,
     centerLat: 5.5458,
     centerLng: 95.3315,
   },
@@ -133,7 +153,7 @@ const DEFAULT_ZONES: ServerDeliveryZone[] = [
     label: 'Zona 4 — Syiah Kuala, Ulee Kareng, Darussalam',
     areas: 'Syiah Kuala, Ulee Kareng, Darussalam',
     fee: 15000,
-    minOrder: 50000,
+    minOrder: 0,
     centerLat: 5.5685,
     centerLng: 95.3622,
   },
@@ -293,8 +313,6 @@ const DEFAULT_DB: ServerDatabase = {
   updatedAt: 0,
 };
 
-const DATA_FILE_PATH = path.resolve(__dirname, 'data', 'chipburger-store.json');
-
 function loadInitialDb(): ServerDatabase {
   const base = structuredClone(DEFAULT_DB);
   try {
@@ -398,6 +416,370 @@ function safeNum(val: unknown, fallback: number, min: number, max: number): numb
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '512kb' }));
+
+  // In-memory geocode cache (15 min TTL, max 300 entries) for instant repeat searches
+  interface GeoResultItem {
+    title: string;
+    subtitle: string;
+    category: string;
+    displayName: string;
+    lat: number;
+    lng: number;
+  }
+  const geocodeCache = new Map<string, { expiresAt: number; results: GeoResultItem[] }>();
+  const GEOCODE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+  function mapOsmCategory(rawType?: string, rawClass?: string): string {
+    const t = `${rawType ?? ''} ${rawClass ?? ''}`.toLowerCase();
+    if (t.includes('highway') || t.includes('road') || t.includes('residential') || t.includes('street'))
+      return 'Jalan';
+    if (t.includes('mosque') || t.includes('place_of_worship')) return 'Masjid';
+    if (t.includes('hospital') || t.includes('clinic') || t.includes('pharmacy')) return 'Kesehatan';
+    if (t.includes('university') || t.includes('college') || t.includes('school')) return 'Pendidikan';
+    if (t.includes('hotel') || t.includes('guest_house')) return 'Hotel';
+    if (t.includes('mall') || t.includes('supermarket') || t.includes('marketplace') || t.includes('shop'))
+      return 'Belanja';
+    if (t.includes('cafe') || t.includes('restaurant') || t.includes('fast_food')) return 'Kuliner';
+    if (t.includes('village') || t.includes('suburb') || t.includes('quarter') || t.includes('neighbourhood'))
+      return 'Gampong';
+    if (t.includes('city') || t.includes('town') || t.includes('district') || t.includes('boundary'))
+      return 'Area';
+    return 'Lokasi';
+  }
+
+  function expandIndonesianKeywords(input: string): string {
+    return input
+      .replace(/\b(no|nomor|nmr)\.?\s*[a-z0-9/-]+/gi, ' ')
+      .replace(/\b(rt|rw)\.?\s*\d+/gi, ' ')
+      .replace(/\b(jln|jl)\.?\s+/gi, 'Jalan ')
+      .replace(/\b(gp)\.?\s+/gi, 'Gampong ')
+      .replace(/\b(lr|lrg)\.?\s+/gi, 'Lorong ')
+      .replace(/\b(gg)\.?\s+/gi, 'Gang ')
+      .replace(/\b(simp)\.?\s+/gi, 'Simpang ')
+      .replace(/\b(rsza|rsudza)\b/gi, 'RSUD Zainoel Abidin')
+      .replace(/\b(unsyiah|usk)\b/gi, 'Universitas Syiah Kuala')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function haversineApproxKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  // Public: Fast 100% Free Hybrid Photon (Komoot OSM) + Nominatim forward geocode biased to Banda Aceh
+  app.get('/api/geocode/search', async (req, res) => {
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 140) : '';
+    if (rawQ.length < 2) {
+      res.json({ ok: true, results: [] });
+      return;
+    }
+
+    const expanded = expandIndonesianKeywords(rawQ) || rawQ;
+    const cacheKey = expanded.toLowerCase();
+    const cached = geocodeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ok: true, results: cached.results });
+      return;
+    }
+
+    const queryWithCity = expanded.toLowerCase().includes('banda aceh')
+      ? expanded
+      : `${expanded}, Banda Aceh`;
+
+    // 1. Free Photon Komoot (fast fuzzy prefix search-as-you-type, no API key)
+    const fetchPhoton = async (): Promise<GeoResultItem[]> => {
+      const url = new URL('https://photon.komoot.io/api/');
+      url.searchParams.set('q', expanded);
+      url.searchParams.set('lat', '5.5483');
+      url.searchParams.set('lon', '95.3238');
+      url.searchParams.set('limit', '8');
+      url.searchParams.set('bbox', '95.18,5.40,95.52,5.68');
+
+      const upstream = await fetch(url.toString(), {
+        headers: {
+          'User-Agent': 'ChipBurgerBandaAcehOrderApp/1.0',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!upstream.ok) return [];
+
+      const json = (await upstream.json()) as {
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: {
+            name?: string;
+            street?: string;
+            housenumber?: string;
+            district?: string;
+            locality?: string;
+            city?: string;
+            county?: string;
+            state?: string;
+            postcode?: string;
+            osm_value?: string;
+            osm_key?: string;
+          };
+        }>;
+      };
+
+      const items: GeoResultItem[] = [];
+      for (const feat of json.features ?? []) {
+        const coords = feat.geometry?.coordinates;
+        const p = feat.properties;
+        if (!coords || !p) continue;
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+        const streetFull = p.street
+          ? p.housenumber
+            ? `${p.street} No. ${p.housenumber}`
+            : p.street
+          : '';
+        const title = (p.name || streetFull || p.district || '').trim();
+        if (!title) continue;
+
+        const subParts = [
+          p.name && streetFull && streetFull !== p.name ? streetFull : '',
+          p.locality && p.locality !== title ? p.locality : '',
+          p.district && p.district !== title ? p.district : '',
+          p.city || p.county || 'Banda Aceh',
+          p.postcode || '',
+        ].filter(Boolean);
+
+        const subtitle = Array.from(new Set(subParts)).join(', ');
+        const displayName = subtitle ? `${title}, ${subtitle}` : title;
+
+        items.push({
+          title: title.slice(0, 100),
+          subtitle: subtitle.slice(0, 140),
+          category: mapOsmCategory(p.osm_value, p.osm_key),
+          displayName: displayName.slice(0, 220),
+          lat,
+          lng,
+        });
+      }
+      return items;
+    };
+
+    // 2. Free OpenStreetMap Nominatim (rich structured Indonesian address details, no API key)
+    const fetchNominatim = async (): Promise<GeoResultItem[]> => {
+      const url = new URL('https://nominatim.openstreetmap.org/search');
+      url.searchParams.set('q', queryWithCity);
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('addressdetails', '1');
+      url.searchParams.set('limit', '6');
+      url.searchParams.set('countrycodes', 'id');
+      url.searchParams.set('viewbox', '95.18,5.68,95.52,5.40');
+      url.searchParams.set('bounded', '1');
+      url.searchParams.set('accept-language', 'id');
+
+      const upstream = await fetch(url.toString(), {
+        headers: {
+          'User-Agent': 'ChipBurgerBandaAcehOrderApp/1.0 (https://chipburger-order-web.vercel.app)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!upstream.ok) return [];
+
+      const raw = (await upstream.json()) as Array<{
+        name?: string;
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+        type?: string;
+        category?: string;
+        address?: {
+          road?: string;
+          house_number?: string;
+          neighbourhood?: string;
+          suburb?: string;
+          village?: string;
+          city_district?: string;
+          city?: string;
+          town?: string;
+          county?: string;
+          postcode?: string;
+        };
+      }>;
+
+      const items: GeoResultItem[] = [];
+      for (const item of Array.isArray(raw) ? raw : []) {
+        const lat = Number(item.lat);
+        const lng = Number(item.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+        const a = item.address ?? {};
+        const roadFull = a.road
+          ? a.house_number
+            ? `${a.road} No. ${a.house_number}`
+            : a.road
+          : '';
+        const fallbackTitle = String(item.display_name ?? '').split(',')[0]?.trim() ?? '';
+        const title = (item.name || roadFull || fallbackTitle).trim();
+        if (!title) continue;
+
+        const subParts = [
+          roadFull && roadFull !== title ? roadFull : '',
+          a.neighbourhood && a.neighbourhood !== title ? a.neighbourhood : '',
+          a.village && a.village !== title ? a.village : '',
+          a.suburb && a.suburb !== title ? a.suburb : '',
+          a.city_district && a.city_district !== title ? `Kec. ${a.city_district}` : '',
+          a.city || a.town || a.county || 'Banda Aceh',
+          a.postcode || '',
+        ].filter(Boolean);
+
+        const subtitle = Array.from(new Set(subParts)).join(', ');
+        const displayName = subtitle ? `${title}, ${subtitle}` : title;
+
+        items.push({
+          title: title.slice(0, 100),
+          subtitle: subtitle.slice(0, 140),
+          category: mapOsmCategory(item.type, item.category),
+          displayName: displayName.slice(0, 220),
+          lat,
+          lng,
+        });
+      }
+      return items;
+    };
+
+    try {
+      const [photonRes, nominatimRes] = await Promise.allSettled([
+        fetchPhoton(),
+        fetchNominatim(),
+      ]);
+
+      const combined: GeoResultItem[] = [
+        ...(photonRes.status === 'fulfilled' ? photonRes.value : []),
+        ...(nominatimRes.status === 'fulfilled' ? nominatimRes.value : []),
+      ];
+
+      // Deduplicate by ~70m proximity or identical title+subtitle, and prioritize Banda Aceh core
+      const deduped: GeoResultItem[] = [];
+      for (const candidate of combined) {
+        const distFromBna = haversineApproxKm(5.5483, 95.3238, candidate.lat, candidate.lng);
+        if (distFromBna > 30) continue; // Keep within Banda Aceh & greater Aceh Besar delivery radius
+
+        const isDup = deduped.some(
+          (existing) =>
+            existing.title.toLowerCase() === candidate.title.toLowerCase() &&
+            haversineApproxKm(existing.lat, existing.lng, candidate.lat, candidate.lng) < 0.12,
+        );
+        if (!isDup) {
+          deduped.push(candidate);
+        }
+      }
+
+      const finalResults = deduped.slice(0, 8);
+
+      if (geocodeCache.size >= 300) {
+        const firstKey = geocodeCache.keys().next().value;
+        if (firstKey) geocodeCache.delete(firstKey);
+      }
+      geocodeCache.set(cacheKey, {
+        expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
+        results: finalResults,
+      });
+
+      res.json({ ok: true, results: finalResults });
+    } catch {
+      res.json({ ok: true, results: [] });
+    }
+  });
+
+  // Public: Free OpenStreetMap Nominatim reverse geocode (lat, lng -> clean Indonesian street + gampong address)
+  app.get('/api/geocode/reverse', async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      res.status(400).json({ ok: false, address: null });
+      return;
+    }
+
+    try {
+      const url = new URL('https://nominatim.openstreetmap.org/reverse');
+      url.searchParams.set('lat', lat.toFixed(6));
+      url.searchParams.set('lon', lng.toFixed(6));
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('addressdetails', '1');
+      url.searchParams.set('zoom', '18');
+      url.searchParams.set('accept-language', 'id');
+
+      const upstream = await fetch(url.toString(), {
+        headers: {
+          'User-Agent': 'ChipBurgerBandaAcehOrderApp/1.0 (https://chipburger-order-web.vercel.app)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+
+      if (!upstream.ok) {
+        res.json({ ok: true, address: null });
+        return;
+      }
+
+      const data = (await upstream.json()) as {
+        name?: string;
+        display_name?: string;
+        address?: {
+          road?: string;
+          house_number?: string;
+          neighbourhood?: string;
+          village?: string;
+          suburb?: string;
+          city_district?: string;
+          city?: string;
+          town?: string;
+          county?: string;
+        };
+      };
+
+      const a = data.address ?? {};
+      const roadPart = a.road
+        ? a.house_number
+          ? `${a.road} No. ${a.house_number}`
+          : a.road
+        : '';
+      const cleanParts = [
+        data.name && data.name !== roadPart ? data.name : '',
+        roadPart,
+        a.neighbourhood || a.village || a.suburb || '',
+        a.city_district ? `Kec. ${a.city_district}` : '',
+        a.city || a.town || a.county || '',
+      ].filter(Boolean);
+
+      const formatted =
+        cleanParts.length >= 2
+          ? Array.from(new Set(cleanParts)).join(', ')
+          : typeof data.display_name === 'string'
+            ? data.display_name.trim()
+            : '';
+
+      res.json({
+        ok: true,
+        address: formatted ? formatted.slice(0, 220) : null,
+      });
+    } catch {
+      res.json({ ok: true, address: null });
+    }
+  });
 
   // Public: Fetch live store snapshot (menu, stock, storeSettings, deliveryConfig + zones)
   app.get('/api/store', (_req, res) => {
@@ -609,6 +991,10 @@ async function startServer() {
       kecamatan: typeof order.kecamatan === 'string' ? order.kecamatan.slice(0, 120) : '',
       timeSlot: typeof order.timeSlot === 'string' ? order.timeSlot.slice(0, 100) : '',
       address: typeof order.address === 'string' ? order.address.slice(0, 300) : '',
+      addressDetail:
+        typeof order.addressDetail === 'string' && order.addressDetail.trim()
+          ? order.addressDetail.trim().slice(0, 200)
+          : undefined,
       distanceKm: safeNum(order.distanceKm, 0, 0, 100),
       mapsLink:
         typeof order.mapsLink === 'string' && order.mapsLink.startsWith('https://')

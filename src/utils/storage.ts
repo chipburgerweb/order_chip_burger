@@ -2,13 +2,12 @@ import type {
   CartItem,
   CustomerCheckoutForm,
   DeliveryConfig,
-  DeliveryZone,
   MenuItem,
   OrderRecord,
   StoreSettings,
   StoreSnapshot,
 } from '../types';
-import { DEFAULT_DELIVERY_CONFIG, DEFAULT_DELIVERY_ZONES } from './delivery';
+import { DEFAULT_DELIVERY_CONFIG } from './delivery';
 
 export const STORAGE_KEYS = {
   snapshot: 'chipburger_store_snapshot_v4',
@@ -94,41 +93,6 @@ export function sanitizeMenuList(rawList: unknown, fallback: MenuItem[]): MenuIt
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-export function sanitizeDeliveryZones(
-  rawZones: unknown,
-  fallback: DeliveryZone[] = DEFAULT_DELIVERY_ZONES,
-): DeliveryZone[] {
-  if (!Array.isArray(rawZones) || rawZones.length === 0) return fallback;
-
-  const cleaned: DeliveryZone[] = [];
-  const seen = new Set<string>();
-
-  for (let i = 0; i < rawZones.length; i++) {
-    const entry = rawZones[i];
-    if (typeof entry !== 'object' || entry === null) continue;
-    const rec = entry as Record<string, unknown>;
-    const fb = fallback[i] ?? DEFAULT_DELIVERY_ZONES[0];
-    const id =
-      typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `zona-${i + 1}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-
-    cleaned.push({
-      id,
-      label:
-        typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : fb.label,
-      areas:
-        typeof rec.areas === 'string' && rec.areas.trim() ? rec.areas.trim() : fb.areas,
-      fee: toSafePositiveInt(rec.fee, fb.fee),
-      minOrder: toSafePositiveInt(rec.minOrder, fb.minOrder),
-      centerLat: toSafeNumber(rec.centerLat, fb.centerLat, -90, 90),
-      centerLng: toSafeNumber(rec.centerLng, fb.centerLng, -180, 180),
-    });
-  }
-
-  return cleaned.length > 0 ? cleaned : fallback;
-}
-
 export function sanitizeDeliveryConfig(
   raw: unknown,
   fallback: DeliveryConfig = DEFAULT_DELIVERY_CONFIG,
@@ -145,7 +109,6 @@ export function sanitizeDeliveryConfig(
     baseFare: toSafePositiveInt(rec.baseFare, fallback.baseFare),
     baseDistanceKm: toSafeNumber(rec.baseDistanceKm, fallback.baseDistanceKm, 0, 50),
     perKmRate: toSafePositiveInt(rec.perKmRate, fallback.perKmRate),
-    zones: sanitizeDeliveryZones(rec.zones, fallback.zones),
   };
 }
 
@@ -259,16 +222,7 @@ export function safeReadCustomerForm(fallback: CustomerCheckoutForm): CustomerCh
         : null;
 
     const validSource =
-      locRaw.distanceSource === 'map_pin' ||
-      locRaw.distanceSource === 'gps_haversine' ||
-      locRaw.distanceSource === 'zone_flat'
-        ? locRaw.distanceSource
-        : fallback.location.distanceSource;
-
-    const pricingMode =
-      locRaw.pricingMode === 'argo_map' || locRaw.pricingMode === 'zone_flat'
-        ? locRaw.pricingMode
-        : fallback.location.pricingMode;
+      locRaw.distanceSource === 'gps_haversine' ? 'gps_haversine' : 'map_pin';
 
     return {
       name: typeof rec.name === 'string' ? rec.name : fallback.name,
@@ -283,14 +237,11 @@ export function safeReadCustomerForm(fallback: CustomerCheckoutForm): CustomerCh
           : fallback.timeSlot,
       notes: typeof rec.notes === 'string' ? rec.notes : fallback.notes,
       location: {
-        pricingMode,
-        zoneId:
-          typeof locRaw.zoneId === 'string' && locRaw.zoneId.trim()
-            ? locRaw.zoneId
-            : fallback.location.zoneId,
         address: typeof locRaw.address === 'string' ? locRaw.address : fallback.location.address,
-        kecamatan:
-          typeof locRaw.kecamatan === 'string' ? locRaw.kecamatan : fallback.location.kecamatan,
+        addressDetail:
+          typeof locRaw.addressDetail === 'string'
+            ? locRaw.addressDetail
+            : fallback.location.addressDetail,
         destLat,
         destLng,
         distanceKm: toSafeNumber(locRaw.distanceKm, fallback.location.distanceKm, 0, 100),

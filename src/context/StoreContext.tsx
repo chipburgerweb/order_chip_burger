@@ -25,15 +25,13 @@ import {
   TIME_SLOTS,
   buildWhatsAppReceipt,
   calculateOrderTotals,
-  formatIDR,
   safePositiveInt,
 } from '../data/menu';
 import {
   DEFAULT_DELIVERY_CONFIG,
-  DEFAULT_DELIVERY_ZONES,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsPointUrl,
-  findDeliveryZone,
+  estimateRoadDistanceKm,
 } from '../utils/delivery';
 import {
   STORAGE_KEYS,
@@ -53,6 +51,7 @@ import {
 } from '../utils/storage';
 import {
   authenticateAdmin,
+  fetchAdminOrders,
   fetchCentralizedStore,
   pushOrderStatusToServer,
   pushOrderToServer,
@@ -73,10 +72,8 @@ const DEFAULT_CUSTOMER_FORM: CustomerCheckoutForm = {
   timeSlot: TIME_SLOTS[0],
   notes: '',
   location: {
-    pricingMode: 'argo_map',
-    zoneId: DEFAULT_DELIVERY_ZONES[0].id,
     address: '',
-    kecamatan: DEFAULT_DELIVERY_ZONES[0].areas,
+    addressDetail: '',
     destLat: DEFAULT_DELIVERY_CONFIG.originLat,
     destLng: DEFAULT_DELIVERY_CONFIG.originLng,
     distanceKm: 1.0,
@@ -274,6 +271,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshStore();
   }, [refreshStore]);
 
+  // Sync server orders whenever admin is unlocked with a valid server token
+  useEffect(() => {
+    if (!adminUnlocked || !adminToken) return;
+    let active = true;
+    void fetchAdminOrders(adminToken).then((serverOrders) => {
+      if (!active || !serverOrders) return;
+      setOrders((localOrders) => {
+        const mergedMap = new Map<string, OrderRecord>();
+        for (const o of serverOrders) mergedMap.set(o.id, o);
+        for (const o of localOrders) {
+          if (!mergedMap.has(o.id)) mergedMap.set(o.id, o);
+        }
+        return Array.from(mergedMap.values()).slice(0, 200);
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [adminUnlocked, adminToken]);
+
+  // Recalculate customer delivery distance automatically if admin updates kitchen origin coordinates
+  useEffect(() => {
+    const { originLat, originLng } = snapshot.deliveryConfig;
+    setCheckoutFormState((prev) => {
+      if (prev.location.destLat === null || prev.location.destLng === null) return prev;
+      const recalculated = estimateRoadDistanceKm(
+        originLat,
+        originLng,
+        prev.location.destLat,
+        prev.location.destLng,
+      );
+      if (recalculated === prev.location.distanceKm) return prev;
+      return {
+        ...prev,
+        location: { ...prev.location, distanceKm: recalculated },
+      };
+    });
+  }, [snapshot.deliveryConfig.originLat, snapshot.deliveryConfig.originLng]);
+
   // Cart mutations (strict stock enforcement, zero NaN, zero negatives)
   const addToCart = useCallback((item: MenuItem, requestedQty = 1, note = '') => {
     if (item.stock <= 0 || !snapshotRef.current.storeSettings.isOpen) return;
@@ -451,26 +487,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     const { location, deliveryMethod } = checkoutForm;
-    const { subtotal, shippingFee, minOrder, total } = calculateOrderTotals(
+    const { subtotal, shippingFee, total } = calculateOrderTotals(
       cart,
       deliveryMethod,
       location,
       currentSnap.deliveryConfig,
     );
 
-    if (deliveryMethod === 'delivery' && minOrder > 0 && subtotal < minOrder) {
-      const shortage = minOrder - subtotal;
-      return {
-        ok: false,
-        error: `Minimal order untuk zona ini adalah ${formatIDR(minOrder)}. Tambahkan pesanan ${formatIDR(shortage)} lagi.`,
-      };
-    }
-
-    const selectedZone = findDeliveryZone(currentSnap.deliveryConfig.zones, location.zoneId);
     const navLat =
-      location.destLat !== null ? location.destLat : selectedZone.centerLat;
+      location.destLat !== null ? location.destLat : currentSnap.deliveryConfig.originLat;
     const navLng =
-      location.destLng !== null ? location.destLng : selectedZone.centerLng;
+      location.destLng !== null ? location.destLng : currentSnap.deliveryConfig.originLng;
 
     const mapsLink =
       deliveryMethod === 'delivery' ? buildGoogleMapsPointUrl(navLat, navLng) : null;
@@ -492,14 +519,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       customerName: checkoutForm.name.trim(),
       customerPhone: checkoutForm.phone.trim(),
       method: deliveryMethod,
-      pricingMode: location.pricingMode,
-      zoneLabel: selectedZone.label,
-      kecamatan:
-        location.pricingMode === 'zone_flat'
-          ? selectedZone.areas
-          : location.kecamatan.trim(),
       timeSlot: checkoutForm.timeSlot,
       address: location.address.trim(),
+      addressDetail: location.addressDetail.trim(),
       distanceKm,
       mapsLink,
       routeLink,
@@ -523,14 +545,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       customerName: checkoutForm.name.trim(),
       customerPhone: checkoutForm.phone.trim(),
       method: deliveryMethod,
-      pricingMode: location.pricingMode,
-      zoneLabel: selectedZone.label,
-      kecamatan:
-        location.pricingMode === 'zone_flat'
-          ? selectedZone.areas
-          : location.kecamatan.trim(),
       timeSlot: checkoutForm.timeSlot,
       address: location.address.trim(),
+      addressDetail: location.addressDetail.trim() || undefined,
       distanceKm,
       mapsLink,
       routeLink,

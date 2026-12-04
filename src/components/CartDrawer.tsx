@@ -76,11 +76,8 @@ export function CartDrawer({
 
   if (!open) return null;
 
-  const { itemCount, subtotal, shippingFee, minOrder, total, shippingLabel } =
+  const { itemCount, subtotal, shippingFee, total, shippingLabel } =
     calculateOrderTotals(cart, form.deliveryMethod, form.location, deliveryConfig);
-
-  const unmetMinOrder =
-    form.deliveryMethod === 'delivery' && minOrder > 0 && subtotal < minOrder;
 
   // Stock verification map before checkout
   const menuById: Record<string, MenuItem> = {};
@@ -117,12 +114,6 @@ export function CartDrawer({
     }
     if (stockIssues.length > 0) {
       setFormError(stockIssues[0]);
-      return;
-    }
-    if (unmetMinOrder) {
-      setFormError(
-        `Minimal order untuk zona terpilih adalah ${formatIDR(minOrder)}. Tambahkan pesanan ${formatIDR(minOrder - subtotal)} lagi atau pilih mode Argo Pin Peta/GPS.`,
-      );
       return;
     }
     if (form.name.trim().length < 2) {
@@ -172,7 +163,7 @@ export function CartDrawer({
                 Keranjang &amp; Checkout
               </h2>
               <p className="text-[11px] text-[#581414]/70 tabular-nums">
-                {itemCount} porsi dipilih · Peta &amp; Zona Banda Aceh
+                {itemCount} porsi dipilih · Self-Delivery &amp; Pick Up Banda Aceh
               </p>
             </div>
           </div>
@@ -332,7 +323,12 @@ export function CartDrawer({
               )}
 
               {/* Checkout Form */}
-              <form id="chipburger-checkout-form" onSubmit={handleSubmit} className="space-y-4">
+              <form
+                id="chipburger-checkout-form"
+                noValidate
+                onSubmit={handleSubmit}
+                className="space-y-4"
+              >
                 <p className="text-xs font-extrabold uppercase tracking-wide text-[#581414]">
                   Data Pemesan &amp; Pengiriman
                 </p>
@@ -355,7 +351,7 @@ export function CartDrawer({
                       <span>Self-Delivery</span>
                     </div>
                     <p className="text-[11px] text-[#581414]/65 mt-1">
-                      Argo Peta/GPS atau Zona
+                      Ongkir otomatis via Peta / GPS
                     </p>
                   </button>
 
@@ -425,7 +421,6 @@ export function CartDrawer({
                   <DeliveryMapPicker
                     deliveryConfig={deliveryConfig}
                     location={form.location}
-                    subtotal={subtotal}
                     onChangeLocation={(nextLoc) =>
                       onChangeForm({ ...form, location: nextLoc })
                     }
@@ -513,15 +508,11 @@ export function CartDrawer({
             <button
               type="submit"
               form="chipburger-checkout-form"
-              disabled={!storeOpen || stockIssues.length > 0 || unmetMinOrder}
+              disabled={!storeOpen || stockIssues.length > 0}
               className="w-full py-3 px-4 rounded-xl bg-[#7A1C1C] hover:bg-[#581414] disabled:bg-[#581414]/30 disabled:cursor-not-allowed text-[#FFFFFF] text-sm font-extrabold flex items-center justify-center gap-2 transition-colors shadow-sm"
             >
               <MessageCircle className="w-4 h-4 text-[#F4B41A]" />
-              <span>
-                {unmetMinOrder
-                  ? `Minimal Order ${formatIDR(minOrder)}`
-                  : 'Buat Struk & Pesan via WhatsApp'}
-              </span>
+              <span>Buat Struk &amp; Pesan via WhatsApp</span>
             </button>
           </div>
         )}

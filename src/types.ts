@@ -2,8 +2,6 @@ export type MenuCategoryFilter = 'all' | 'bestseller' | 'double-cheese' | 'no-sa
 
 export type DeliveryMethod = 'delivery' | 'pickup';
 
-export type DeliveryPricingMode = 'argo_map' | 'zone_flat';
-
 export type OrderStatus = 'Menunggu' | 'Diproses' | 'Selesai';
 
 export interface MenuItem {
@@ -25,16 +23,6 @@ export interface CartItem {
   note?: string;
 }
 
-export interface DeliveryZone {
-  id: string;
-  label: string;
-  areas: string;
-  fee: number;
-  minOrder: number;
-  centerLat: number;
-  centerLng: number;
-}
-
 export interface DeliveryConfig {
   originName: string;
   originLat: number;
@@ -42,16 +30,13 @@ export interface DeliveryConfig {
   baseFare: number;
   baseDistanceKm: number;
   perKmRate: number;
-  zones: DeliveryZone[];
 }
 
-export type DistanceSource = 'map_pin' | 'gps_haversine' | 'zone_flat';
+export type DistanceSource = 'map_pin' | 'gps_haversine';
 
 export interface DeliveryLocationState {
-  pricingMode: DeliveryPricingMode;
-  zoneId: string;
   address: string;
-  kecamatan: string;
+  addressDetail: string;
   destLat: number | null;
   destLng: number | null;
   distanceKm: number;
@@ -74,11 +59,9 @@ export interface OrderRecord {
   customerName: string;
   customerPhone: string;
   method: DeliveryMethod;
-  pricingMode: DeliveryPricingMode;
-  zoneLabel: string;
-  kecamatan: string;
   timeSlot: string;
   address: string;
+  addressDetail?: string;
   distanceKm: number;
   mapsLink: string | null;
   routeLink: string | null;

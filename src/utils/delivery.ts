@@ -1,43 +1,4 @@
-import type { DeliveryConfig, DeliveryLocationState, DeliveryZone } from '../types';
-
-export const DEFAULT_DELIVERY_ZONES: DeliveryZone[] = [
-  {
-    id: 'zona-1',
-    label: 'Zona 1 — Sekitar Jaya Baru',
-    areas: 'Lamjamee, Bitai, Ulee Pata, Punge Blang Cut, Lampoh Daya',
-    fee: 0,
-    minOrder: 0,
-    centerLat: 5.5396,
-    centerLng: 95.3015,
-  },
-  {
-    id: 'zona-2',
-    label: 'Zona 2 — Baiturrahman, Kuta Raja, Meuraxa',
-    areas: 'Baiturrahman, Kuta Raja, Meuraxa',
-    fee: 8000,
-    minOrder: 0,
-    centerLat: 5.5528,
-    centerLng: 95.3175,
-  },
-  {
-    id: 'zona-3',
-    label: 'Zona 3 — Kuta Alam, Lueng Bata, Banda Raya',
-    areas: 'Kuta Alam, Lueng Bata, Banda Raya',
-    fee: 12000,
-    minOrder: 50000,
-    centerLat: 5.5458,
-    centerLng: 95.3315,
-  },
-  {
-    id: 'zona-4',
-    label: 'Zona 4 — Syiah Kuala, Ulee Kareng, Darussalam',
-    areas: 'Syiah Kuala, Ulee Kareng, Darussalam',
-    fee: 15000,
-    minOrder: 50000,
-    centerLat: 5.5685,
-    centerLng: 95.3622,
-  },
-];
+import type { DeliveryConfig, DeliveryLocationState } from '../types';
 
 export const DEFAULT_DELIVERY_CONFIG: DeliveryConfig = {
   originName: 'Dapur Chip Burger — Jaya Baru, Banda Aceh',
@@ -46,7 +7,6 @@ export const DEFAULT_DELIVERY_CONFIG: DeliveryConfig = {
   baseFare: 5000,
   baseDistanceKm: 2,
   perKmRate: 2500,
-  zones: DEFAULT_DELIVERY_ZONES,
 };
 
 const EARTH_RADIUS_KM = 6371;
@@ -109,43 +69,17 @@ export function calculateArgoFare(distanceKm: number, config: DeliveryConfig): n
   return Math.round(safeBaseFare + extraKm * safePerKm);
 }
 
-export function findDeliveryZone(
-  zones: DeliveryZone[],
-  zoneId: string,
-): DeliveryZone {
-  return (
-    zones.find((z) => z.id === zoneId) ??
-    zones[0] ??
-    DEFAULT_DELIVERY_ZONES[0]
-  );
-}
-
 export function computeDeliveryQuote(
   location: DeliveryLocationState,
   config: DeliveryConfig,
 ): {
   shippingFee: number;
-  minOrder: number;
-  zone: DeliveryZone;
   label: string;
 } {
-  const zone = findDeliveryZone(config.zones, location.zoneId);
-
-  if (location.pricingMode === 'zone_flat') {
-    return {
-      shippingFee: Math.max(0, Math.round(zone.fee)),
-      minOrder: Math.max(0, Math.round(zone.minOrder)),
-      zone,
-      label: zone.label,
-    };
-  }
-
   const fee = calculateArgoFare(location.distanceKm, config);
   return {
     shippingFee: fee,
-    minOrder: 0,
-    zone,
-    label: `Argo Peta/GPS (${location.distanceKm.toFixed(1)} km)`,
+    label: `Ongkir Argo (${location.distanceKm.toFixed(1)} km)`,
   };
 }
 

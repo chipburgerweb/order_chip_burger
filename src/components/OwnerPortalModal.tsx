@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import type {
   DeliveryConfig,
-  DeliveryZone,
   MenuItem,
   OrderRecord,
   OrderStatus,
@@ -61,6 +60,56 @@ interface MenuDraft {
   isBestSeller: boolean;
 }
 
+interface DeliveryFormDraft {
+  originName: string;
+  originLatText: string;
+  originLngText: string;
+  baseFareText: string;
+  baseDistanceKmText: string;
+  perKmRateText: string;
+}
+
+function toDeliveryFormDraft(cfg: DeliveryConfig): DeliveryFormDraft {
+  return {
+    originName: cfg.originName,
+    originLatText: String(cfg.originLat),
+    originLngText: String(cfg.originLng),
+    baseFareText: String(cfg.baseFare),
+    baseDistanceKmText: String(cfg.baseDistanceKm),
+    perKmRateText: String(cfg.perKmRate),
+  };
+}
+
+function parseDecimal(raw: string, fallback: number, min: number, max: number): number {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized) return fallback;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || Number.isNaN(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function parseRupiah(raw: string, fallback: number): number {
+  const digits = raw.replace(/[^\d]/g, '');
+  if (!digits) return 0;
+  const num = Number(digits);
+  if (!Number.isFinite(num) || Number.isNaN(num)) return fallback;
+  return Math.max(0, Math.floor(num));
+}
+
+function parseDeliveryFormDraft(
+  draft: DeliveryFormDraft,
+  fallback: DeliveryConfig,
+): DeliveryConfig {
+  return {
+    originName: draft.originName.trim() || fallback.originName,
+    originLat: parseDecimal(draft.originLatText, fallback.originLat, -90, 90),
+    originLng: parseDecimal(draft.originLngText, fallback.originLng, -180, 180),
+    baseFare: parseRupiah(draft.baseFareText, fallback.baseFare),
+    baseDistanceKm: parseDecimal(draft.baseDistanceKmText, fallback.baseDistanceKm, 0, 50),
+    perKmRate: parseRupiah(draft.perKmRateText, fallback.perKmRate),
+  };
+}
+
 export function OwnerPortalModal({
   mode = 'page',
   open,
@@ -97,18 +146,27 @@ export function OwnerPortalModal({
   });
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
-  // Delivery, Zones & Store settings draft
+  // Delivery, Zones & Store settings draft (string-backed so editing never snaps back)
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(storeSettings);
-  const [deliveryDraft, setDeliveryDraft] = useState<DeliveryConfig>(deliveryConfig);
+  const [deliveryDraft, setDeliveryDraft] = useState<DeliveryFormDraft>(() =>
+    toDeliveryFormDraft(deliveryConfig),
+  );
+  const [isConfigDirty, setIsConfigDirty] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // Sync external updates ONLY when user does not have unsaved edits in the form
   useEffect(() => {
-    setSettingsDraft(storeSettings);
-  }, [storeSettings]);
+    if (!isConfigDirty) {
+      setSettingsDraft(storeSettings);
+    }
+  }, [storeSettings, isConfigDirty]);
 
   useEffect(() => {
-    setDeliveryDraft(deliveryConfig);
-  }, [deliveryConfig]);
+    if (!isConfigDirty) {
+      setDeliveryDraft(toDeliveryFormDraft(deliveryConfig));
+    }
+  }, [deliveryConfig, isConfigDirty]);
 
   useEffect(() => {
     if (!open || mode !== 'modal') return;
@@ -255,28 +313,33 @@ export function OwnerPortalModal({
     notifySaved('Menu dihapus & daftar pelanggan disinkronkan.');
   };
 
-  const updateZoneDraft = (zoneId: string, patch: Partial<DeliveryZone>) => {
-    setDeliveryDraft((prev) => ({
-      ...prev,
-      zones: prev.zones.map((z) => (z.id === zoneId ? { ...z, ...patch } : z)),
-    }));
+  const updateDeliveryDraftField = (patch: Partial<DeliveryFormDraft>) => {
+    setIsConfigDirty(true);
+    setDeliveryDraft((prev) => ({ ...prev, ...patch }));
   };
 
   const handleSaveDeliveryAndStore = async (e: FormEvent) => {
     e.preventDefault();
-    await onSaveDeliveryAndStore(deliveryDraft, settingsDraft);
-    notifySaved('Koordinat dapur, tarif argo, zona kecamatan, & status toko tersimpan.');
+    setSavingConfig(true);
+    const parsedDelivery = parseDeliveryFormDraft(deliveryDraft, deliveryConfig);
+    setDeliveryDraft(toDeliveryFormDraft(parsedDelivery));
+    setIsConfigDirty(false);
+    await onSaveDeliveryAndStore(parsedDelivery, settingsDraft);
+    setSavingConfig(false);
+    notifySaved('Pengaturan dapur, tarif ongkir argo, & status toko berhasil disimpan!');
   };
 
   const handleResetAll = async () => {
+    setIsConfigDirty(false);
     await onResetDefaults();
     setConfirmReset(false);
-    notifySaved('Seluruh menu, tarif argo, & zona Banda Aceh dikembalikan ke setelan resmi.');
+    notifySaved('Seluruh menu & pengaturan argo dikembalikan ke setelan resmi.');
   };
 
-  const sampleArgo1Km = calculateArgoFare(1.5, deliveryDraft);
-  const sampleArgo4Km = calculateArgoFare(4.2, deliveryDraft);
-  const sampleArgo7Km = calculateArgoFare(7.0, deliveryDraft);
+  const previewConfig = parseDeliveryFormDraft(deliveryDraft, deliveryConfig);
+  const sampleArgo1Km = calculateArgoFare(1.5, previewConfig);
+  const sampleArgo4Km = calculateArgoFare(4.2, previewConfig);
+  const sampleArgo7Km = calculateArgoFare(7.0, previewConfig);
 
   const loginCard = (
     <div className="min-h-screen bg-[#FAF6F0] flex flex-col items-center justify-center p-4">
@@ -290,7 +353,7 @@ export function OwnerPortalModal({
             Portal Admin Chip Burger
           </h1>
           <p className="text-xs text-[#581414]/70 mt-1">
-            Kelola stok menu real-time, harga, koordinat dapur, tarif argo, dan 4 zona Banda Aceh.
+            Kelola stok menu real-time, harga, koordinat dapur, dan tarif ongkir argo.
           </p>
 
           <form onSubmit={handleLoginSubmit} className="mt-6 space-y-4 text-left">
@@ -376,7 +439,7 @@ export function OwnerPortalModal({
                 Portal Admin Chip Burger
               </h1>
               <p className="text-[11px] text-[#581414]/65 hidden sm:block">
-                Perubahan menu, stok, tarif argo, &amp; zona langsung sinkron ke halaman pelanggan
+                Perubahan menu, stok, &amp; tarif ongkir langsung sinkron ke halaman pelanggan
               </p>
             </div>
           </div>
@@ -438,7 +501,7 @@ export function OwnerPortalModal({
             }`}
           >
             <Settings className="w-4 h-4" />
-            <span>Dapur, Argo &amp; Zona Ongkir</span>
+            <span>Dapur &amp; Tarif Ongkir</span>
           </button>
 
           <button
@@ -818,7 +881,11 @@ export function OwnerPortalModal({
 
         {/* TAB 2: ORIGIN STORE, ARGO TARIFF & 4 BANDA ACEH ZONES */}
         {tab === 'delivery' && (
-          <form onSubmit={handleSaveDeliveryAndStore} className="space-y-5 max-w-4xl">
+          <form
+            noValidate
+            onSubmit={handleSaveDeliveryAndStore}
+            className="space-y-5 max-w-4xl"
+          >
             {/* Origin Coordinates & Argo Tariff */}
             <div className="bg-[#FFFFFF] rounded-2xl border border-[#581414]/15 p-5 space-y-4">
               <div className="flex items-center gap-2">
@@ -834,10 +901,9 @@ export function OwnerPortalModal({
                 </label>
                 <input
                   type="text"
-                  required
                   value={deliveryDraft.originName}
                   onChange={(e) =>
-                    setDeliveryDraft({ ...deliveryDraft, originName: e.target.value })
+                    updateDeliveryDraftField({ originName: e.target.value })
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-semibold text-[#581414]"
                 />
@@ -849,15 +915,11 @@ export function OwnerPortalModal({
                     Origin Latitude (Default: 5.5396)
                   </label>
                   <input
-                    type="number"
-                    step="0.0001"
-                    required
-                    value={deliveryDraft.originLat}
+                    type="text"
+                    inputMode="decimal"
+                    value={deliveryDraft.originLatText}
                     onChange={(e) =>
-                      setDeliveryDraft({
-                        ...deliveryDraft,
-                        originLat: Number(e.target.value) || 5.5396,
-                      })
+                      updateDeliveryDraftField({ originLatText: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-mono font-bold text-[#581414]"
                   />
@@ -867,15 +929,11 @@ export function OwnerPortalModal({
                     Origin Longitude (Default: 95.3015)
                   </label>
                   <input
-                    type="number"
-                    step="0.0001"
-                    required
-                    value={deliveryDraft.originLng}
+                    type="text"
+                    inputMode="decimal"
+                    value={deliveryDraft.originLngText}
                     onChange={(e) =>
-                      setDeliveryDraft({
-                        ...deliveryDraft,
-                        originLng: Number(e.target.value) || 95.3015,
-                      })
+                      updateDeliveryDraftField({ originLngText: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-mono font-bold text-[#581414]"
                   />
@@ -888,16 +946,11 @@ export function OwnerPortalModal({
                     Tarif Dasar Argo (Rp)
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    step={500}
-                    required
-                    value={deliveryDraft.baseFare}
+                    type="text"
+                    inputMode="numeric"
+                    value={deliveryDraft.baseFareText}
                     onChange={(e) =>
-                      setDeliveryDraft({
-                        ...deliveryDraft,
-                        baseFare: safePositiveInt(e.target.value, 5000),
-                      })
+                      updateDeliveryDraftField({ baseFareText: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-bold text-[#581414] tabular-nums"
                   />
@@ -907,17 +960,11 @@ export function OwnerPortalModal({
                     Jarak Minimum Dasar (km)
                   </label>
                   <input
-                    type="number"
-                    min={0.5}
-                    max={20}
-                    step={0.5}
-                    required
-                    value={deliveryDraft.baseDistanceKm}
+                    type="text"
+                    inputMode="decimal"
+                    value={deliveryDraft.baseDistanceKmText}
                     onChange={(e) =>
-                      setDeliveryDraft({
-                        ...deliveryDraft,
-                        baseDistanceKm: Math.max(0.5, Number(e.target.value) || 2),
-                      })
+                      updateDeliveryDraftField({ baseDistanceKmText: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-bold text-[#581414] tabular-nums"
                   />
@@ -927,16 +974,11 @@ export function OwnerPortalModal({
                     Tarif Tambahan per km (Rp)
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    step={500}
-                    required
-                    value={deliveryDraft.perKmRate}
+                    type="text"
+                    inputMode="numeric"
+                    value={deliveryDraft.perKmRateText}
                     onChange={(e) =>
-                      setDeliveryDraft({
-                        ...deliveryDraft,
-                        perKmRate: safePositiveInt(e.target.value, 2500),
-                      })
+                      updateDeliveryDraftField({ perKmRateText: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-bold text-[#581414] tabular-nums"
                   />
@@ -970,98 +1012,6 @@ export function OwnerPortalModal({
               </div>
             </div>
 
-            {/* Editable 4 Banda Aceh Delivery Zones */}
-            <div className="bg-[#FFFFFF] rounded-2xl border border-[#581414]/15 p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-extrabold text-[#581414]">
-                  Pengaturan Tarif &amp; Minimal Order Zona Kecamatan Banda Aceh
-                </h2>
-                <p className="text-xs text-[#581414]/65 mt-0.5">
-                  Ubah ongkir flat zona maupun syarat minimal order (isi 0 jika tanpa syarat
-                  minimal order atau gratis ongkir).
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                {deliveryDraft.zones.map((zone) => (
-                  <div
-                    key={zone.id}
-                    className="rounded-xl bg-[#FAF6F0] border border-[#581414]/12 p-3.5 space-y-2.5"
-                  >
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#581414] mb-1">
-                          Nama Zona
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={zone.label}
-                          onChange={(e) =>
-                            updateZoneDraft(zone.id, { label: e.target.value })
-                          }
-                          className="w-full px-3 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#581414]/20 text-xs font-bold text-[#581414]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#581414] mb-1">
-                          Cakupan Area / Kecamatan
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={zone.areas}
-                          onChange={(e) =>
-                            updateZoneDraft(zone.id, { areas: e.target.value })
-                          }
-                          className="w-full px-3 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#581414]/20 text-xs font-medium text-[#581414]"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#581414] mb-1">
-                          Ongkir Zona (Rp) — 0 = Gratis
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          step={500}
-                          required
-                          value={zone.fee}
-                          onChange={(e) =>
-                            updateZoneDraft(zone.id, {
-                              fee: safePositiveInt(e.target.value, 0),
-                            })
-                          }
-                          className="w-full px-3 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#581414]/20 text-xs font-bold text-[#581414] tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#581414] mb-1">
-                          Minimal Order (Rp) — 0 = Tanpa Minimal
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          step={5000}
-                          required
-                          value={zone.minOrder}
-                          onChange={(e) =>
-                            updateZoneDraft(zone.id, {
-                              minOrder: safePositiveInt(e.target.value, 0),
-                            })
-                          }
-                          className="w-full px-3 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#581414]/20 text-xs font-bold text-[#581414] tabular-nums"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
             {/* Store Status & Banner */}
             <div className="bg-[#FFFFFF] rounded-2xl border border-[#581414]/15 p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
@@ -1075,9 +1025,10 @@ export function OwnerPortalModal({
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
-                    setSettingsDraft({ ...settingsDraft, isOpen: !settingsDraft.isOpen })
-                  }
+                  onClick={() => {
+                    setIsConfigDirty(true);
+                    setSettingsDraft({ ...settingsDraft, isOpen: !settingsDraft.isOpen });
+                  }}
                   className={`px-4 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
                     settingsDraft.isOpen
                       ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
@@ -1095,27 +1046,41 @@ export function OwnerPortalModal({
                 <input
                   type="text"
                   value={settingsDraft.openNotice}
-                  onChange={(e) =>
-                    setSettingsDraft({ ...settingsDraft, openNotice: e.target.value })
-                  }
+                  onChange={(e) => {
+                    setIsConfigDirty(true);
+                    setSettingsDraft({ ...settingsDraft, openNotice: e.target.value });
+                  }}
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF6F0] border border-[#581414]/20 text-xs font-medium text-[#581414]"
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#7A1C1C] hover:bg-[#581414] text-[#FFFFFF] text-xs font-extrabold transition-colors"
-              >
-                <Save className="w-4 h-4 text-[#F4B41A]" />
-                <span>Simpan Konfigurasi Dapur, Argo &amp; Zona</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#7A1C1C] hover:bg-[#581414] disabled:opacity-60 text-[#FFFFFF] text-xs font-extrabold transition-colors"
+                >
+                  <Save className="w-4 h-4 text-[#F4B41A]" />
+                  <span>
+                    {savingConfig
+                      ? 'Menyimpan...'
+                      : 'Simpan Pengaturan Dapur & Ongkir'}
+                  </span>
+                </button>
+                {saveToast && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#166534]">
+                    <Check className="w-4 h-4" />
+                    <span>Tersimpan!</span>
+                  </span>
+                )}
+              </div>
 
               {confirmReset ? (
                 <div className="flex items-center gap-2 text-xs">
                   <span className="font-semibold text-[#991B1B]">
-                    Reset semua menu, argo &amp; zona?
+                    Reset semua menu &amp; tarif argo?
                   </span>
                   <button
                     type="button"
@@ -1179,9 +1144,7 @@ export function OwnerPortalModal({
                         {order.createdAt} ·{' '}
                         {order.method === 'pickup'
                           ? 'Pick Up'
-                          : order.pricingMode === 'zone_flat'
-                            ? order.zoneLabel
-                            : `Argo Peta/GPS (${order.distanceKm.toFixed(1)} km)`}
+                          : `Self-Delivery (${order.distanceKm.toFixed(1)} km)`}
                       </p>
                     </div>
                     <span className="text-base font-black text-[#D49A2A] tabular-nums">
@@ -1195,7 +1158,14 @@ export function OwnerPortalModal({
 
                   {order.method === 'delivery' && order.address && (
                     <div className="text-xs text-[#581414]/80 flex flex-wrap items-center justify-between gap-2 bg-[#FAF6F0] rounded-lg px-3 py-2">
-                      <span>{order.address}</span>
+                      <div>
+                        <p className="font-semibold text-[#581414]">{order.address}</p>
+                        {order.addressDetail && (
+                          <p className="text-[11px] text-[#7A1C1C] font-semibold mt-0.5">
+                            Detail: {order.addressDetail}
+                          </p>
+                        )}
+                      </div>
                       {order.routeLink && (
                         <a
                           href={order.routeLink}
