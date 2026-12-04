@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --font-brand: "Lobster", "Playfair Display", Georgia, serif;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-cream: #FAF6F0;
+  --color-surface: #FFFFFF;
+  --color-cream-soft: #F3ECE1;
+  --color-maroon: #7A1C1C;
+  --color-maroon-dark: #581414;
+  --color-maroon-hover: #621515;
+  --color-gold: #D49A2A;
+  --color-gold-bright: #F4B41A;
+  --color-gold-ink: #A67518;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FAF6F0;
+    color: #581414;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FAF6F0;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(122, 28, 28, 0.35);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #7A1C1C;
+}

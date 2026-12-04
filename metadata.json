@@ -1,0 +1,6 @@
+{
+  "name": "Chip Burger — Daily Open Order & Menu Resmi",
+  "description": "Pemesanan resmi Chip Burger (@chipburger_id). 100% Original Beef Patty & racikan khas Chipsaus, dibuat segar setiap pesanan (Made Fresh to Order) setiap hari pukul 11.00 – 21.30 WIB.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
